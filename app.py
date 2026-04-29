@@ -32,6 +32,7 @@ IITG_LOGO_URL = "https://www.mpscworld.com/wp-content/uploads/2020/05/iit-logo.p
 NUMERIC_FEATURES = [
     "Temperature_C",
     "Pressure_MPa",
+    "Initial_Density_g_ml",
     "Initial_HV_MJ_kg",
     "Initial_Viscosity_cSt",
 ]
@@ -50,6 +51,7 @@ TARGET_LABELS = {
 FEATURE_LABELS = {
     "Temperature_C": "Temperature (deg C)",
     "Pressure_MPa": "Pressure (MPa)",
+    "Initial_Density_g_ml": "Initial Density (g/ml)",
     "Initial_HV_MJ_kg": "Initial Heating Value (MJ/kg)",
     "Initial_Viscosity_cSt": "Initial Viscosity (cSt)",
 }
@@ -217,6 +219,7 @@ def generate_synthetic_dataset(n_samples: int = N_SAMPLES) -> pd.DataFrame:
         {
             "Temperature_C": rng.uniform(300, 450, n_samples),
             "Pressure_MPa": rng.uniform(5, 20, n_samples),
+            "Initial_Density_g_ml": rng.uniform(0.95, 1.20, n_samples),
             "Initial_HV_MJ_kg": rng.uniform(15, 25, n_samples),
             "Initial_Viscosity_cSt": rng.uniform(50, 600, n_samples),
             "Feedstock_Type": rng.choice(FEEDSTOCK_TYPES, n_samples),
@@ -233,7 +236,7 @@ def generate_synthetic_dataset(n_samples: int = N_SAMPLES) -> pd.DataFrame:
     severity = np.asarray(severity, dtype=float)
 
     density = (
-        1.08
+        df["Initial_Density_g_ml"].to_numpy()
         - 0.027 * severity
         - 0.0045 * (df["Initial_HV_MJ_kg"] - 20)
         + rng.normal(0, 0.018, n_samples)
@@ -297,6 +300,7 @@ def train_model() -> ModelBundle:
 def make_input_frame(
     temperature: float,
     pressure: float,
+    initial_density: float,
     initial_hv: float,
     initial_viscosity: float,
     feedstock: str,
@@ -306,6 +310,7 @@ def make_input_frame(
         {
             "Temperature_C": [temperature],
             "Pressure_MPa": [pressure],
+            "Initial_Density_g_ml": [initial_density],
             "Initial_HV_MJ_kg": [initial_hv],
             "Initial_Viscosity_cSt": [initial_viscosity],
             "Feedstock_Type": [feedstock],
@@ -335,6 +340,7 @@ def format_metric_value(index: int, value: float) -> str:
 def build_sensitivity_chart(
     bundle: ModelBundle,
     pressure: float,
+    initial_density: float,
     initial_hv: float,
     initial_viscosity: float,
     feedstock: str,
@@ -347,6 +353,7 @@ def build_sensitivity_chart(
         {
             "Temperature_C": temp,
             "Pressure_MPa": pressure,
+            "Initial_Density_g_ml": initial_density,
             "Initial_HV_MJ_kg": initial_hv,
             "Initial_Viscosity_cSt": initial_viscosity,
             "Feedstock_Type": feedstock,
@@ -468,6 +475,7 @@ def optimize_process(
     bundle: ModelBundle,
     target_column: str,
     target_value: float,
+    initial_density: float,
     initial_hv: float,
     initial_viscosity: float,
     fixed_feedstock: str | None,
@@ -486,6 +494,7 @@ def optimize_process(
             {
                 "Temperature_C": temp,
                 "Pressure_MPa": pressure,
+                "Initial_Density_g_ml": initial_density,
                 "Initial_HV_MJ_kg": initial_hv,
                 "Initial_Viscosity_cSt": initial_viscosity,
                 "Feedstock_Type": feedstock,
@@ -556,8 +565,9 @@ def build_rag_index(_bundle: ModelBundle) -> tuple[TfidfVectorizer, np.ndarray, 
             "title": "Input variables",
             "text": (
                 "Inputs are temperature from 300 to 450 deg C, pressure from 5 to 20 MPa, "
-                "initial heating value from 15 to 25 MJ/kg, initial viscosity from 50 to "
-                "600 cSt, feedstock type, and catalyst type."
+                "initial density from 0.95 to 1.20 g/ml, initial heating value from 15 to "
+                "25 MJ/kg, initial viscosity from 50 to 600 cSt, feedstock type, and "
+                "catalyst type."
             ),
         },
         {
@@ -686,6 +696,9 @@ def main() -> None:
     st.sidebar.header("Process Parameters")
     temperature = st.sidebar.slider("Temperature (deg C)", 300, 450, 375, 5)
     pressure = st.sidebar.slider("Pressure (MPa)", 5.0, 20.0, 12.5, 0.5)
+    initial_density = st.sidebar.number_input(
+        "Initial Density (g/ml)", min_value=0.95, max_value=1.20, value=1.08, step=0.01
+    )
     initial_hv = st.sidebar.number_input(
         "Initial Heating Value (MJ/kg)", min_value=15.0, max_value=25.0, value=20.0, step=0.25
     )
@@ -696,7 +709,13 @@ def main() -> None:
     catalyst = st.sidebar.selectbox("Catalyst Type", CATALYST_TYPES, index=0)
 
     input_raw = make_input_frame(
-        temperature, pressure, initial_hv, initial_viscosity, feedstock, catalyst
+        temperature,
+        pressure,
+        initial_density,
+        initial_hv,
+        initial_viscosity,
+        feedstock,
+        catalyst,
     )
     input_encoded = encode_features(input_raw).reindex(
         columns=bundle.feature_columns, fill_value=0.0
@@ -705,7 +724,7 @@ def main() -> None:
         bundle.model, input_encoded
     )
 
-    density_delta = ((1.05 - prediction[0]) / 1.05) * 100
+    density_delta = ((initial_density - prediction[0]) / initial_density) * 100
     viscosity_delta = ((initial_viscosity - prediction[1]) / initial_viscosity) * 100
     hv_delta = ((prediction[2] - initial_hv) / initial_hv) * 100
 
@@ -724,8 +743,8 @@ def main() -> None:
         col1.metric(
             "Final Density",
             format_metric_value(0, prediction[0]),
-            delta=f"{density_delta:.1f}% vs 1.05 g/ml",
-            delta_color="inverse",
+            delta=f"{density_delta:.1f}% reduction",
+            delta_color="normal",
         )
         col2.metric(
             "Final Kinematic Viscosity",
@@ -766,6 +785,7 @@ def main() -> None:
             fig = build_sensitivity_chart(
                 bundle,
                 pressure,
+                initial_density,
                 initial_hv,
                 initial_viscosity,
                 feedstock,
@@ -911,6 +931,7 @@ def main() -> None:
                         bundle,
                         target_property,
                         target_value,
+                        initial_density,
                         initial_hv,
                         initial_viscosity,
                         feedstock if constrain_feedstock else None,
